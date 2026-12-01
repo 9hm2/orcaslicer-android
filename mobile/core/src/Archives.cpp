@@ -4,6 +4,7 @@
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/filesystem.hpp>
 
+#include "BundleImport.hpp"
 #include "Core.hpp"
 #include "Host.hpp"
 #include "Plater.hpp"
@@ -86,7 +87,14 @@ json import_configs(const json &a)
 {
     Core &core = Core::get();
     std::vector<std::string> cfiles;
-    for (const auto &f : a.at("paths")) cfiles.push_back(f.get<std::string>());
+    // bundles without an id get a stable one (BundleImport.hpp), so a new import overwrites the earlier one
+    std::vector<bundle_import::Structure> structures;
+    const std::string bundle_tmp = (fs::path(temporary_dir()) / "bundle-import").string();
+    for (const auto &f : a.at("paths")) {
+        bundle_import::Structure st;
+        cfiles.push_back(bundle_import::with_stable_id(f.get<std::string>(), bundle_tmp, st));
+        if (st.present && !st.id.empty() && !st.printer.empty()) structures.push_back(st);
+    }
     // PresetCollection::load_preset replaces the saved preset of that name, but the edited copy of the selected one
     // (what the settings pages show and the slicer uses) keeps the old values: remember the selected presets to
     // reload them below when the import overwrote them.
@@ -115,7 +123,18 @@ json import_configs(const json &a)
     }
     core.preset_bundle->update_compatible(PresetSelectCompatibleType::Always);
     // Tab::select_preset for the printer: bed type, filament count and prime tower follow the new printer values
-    if (printer_overwritten)
+    // a printer bundle: its printer is selected, with its own process (selecting the printer alone takes the
+    // system process it inherits from, without the bundle's settings)
+    const bundle_import::Structure *printer_bundle = nullptr;
+    for (const bundle_import::Structure &st : structures)
+        if (bundle.printers.find_preset(bundle_import::local_name(st.id, st.printer), false)) printer_bundle = &st;
+    if (printer_bundle) {
+        json r = core.call("presets.select", {{"type", "printer"}, {"name", bundle_import::local_name(printer_bundle->id, printer_bundle->printer)}});
+        if (!r.value("canceled", false)) {
+            const std::string print = bundle_import::print_for_printer(bundle, *printer_bundle);
+            if (!print.empty()) core.call("presets.select", {{"type", "print"}, {"name", print}});
+        }
+    } else if (printer_overwritten)
         core.call("presets.select", {{"type", "printer"}, {"name", bundle.printers.get_selected_preset_name()}});
     presets_changed();
     std::string msg = cfiles.size() == 1 ? GUI::format(_u8L("There is %d config imported. (Only non-system and compatible configs)"), cfiles.size())
