@@ -64,7 +64,6 @@ inline std::string with_stable_id(const std::string &path, const std::string &tm
     if (!st.id.empty()) { Slic3r::close_zip_reader(&in); return path; }
 
     // the same printer / filament gives the same id, so importing it again asks to overwrite its presets
-    const std::string type = j.value("bundle_type", "");
     std::string base = !st.printer.empty() ? "printer " + st.printer :
                        j.contains("filament_name") && j["filament_name"].is_string() ? "filament " + j["filament_name"].get<std::string>() :
                        j.value("bundle_id", "");

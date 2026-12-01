@@ -101,7 +101,7 @@ json import_configs(const json &a)
     PresetBundle &bundle = *core.preset_bundle;
     struct Selected { PresetCollection *presets; std::string name; DynamicPrintConfig config; };
     std::vector<Selected> selected;
-    for (PresetCollection *pc : {&bundle.printers, &bundle.prints, &bundle.filaments})
+    for (PresetCollection *pc : std::initializer_list<PresetCollection *>{&bundle.printers, &bundle.prints, &bundle.filaments})
         selected.push_back({pc, pc->get_selected_preset_name(), pc->get_selected_preset().config});
     core.preset_bundle->import_presets(cfiles, [](std::string const &name) {
             // ConfigsOverwriteConfirmDialog: No / Yes / No to All / Yes to All
