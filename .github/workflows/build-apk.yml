@@ -1,0 +1,133 @@
+# Builds the arm64 APK of the native mobile app (README "Building from source") on GitHub's runners.
+#   deps: Orca's dependency superbuild for Android, kept in the Actions cache (rebuilt only when the pinned sources,
+#         the patch or the deps configuration change)
+#   apk:  liborcacore + the APK (debug variant: package org.orcaport.slicer.dev, installs next to a release), uploaded
+#         as the run's artifact
+name: Build APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ccr-29d93a1e-vuqs5b]
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ABI: arm64-v8a
+  JOBS: 4
+  NDK_VERSION: 29.0.14206865
+  DEPS_KEY: deps-arm64-v1-${{ hashFiles('fetch-sources.sh', 'patches/orcaslicer-android.patch', 'configure-deps.sh', 'run-deps.sh') }}
+
+jobs:
+  deps:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Look for cached dependencies
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: deps-android/arm64-v8a/usr/local
+          key: ${{ env.DEPS_KEY }}
+          lookup-only: true
+
+      - name: Free disk space, build trees on /mnt
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: .github/ci/prepare-runner.sh
+
+      - name: Android SDK, JDK, host tools
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: .github/ci/setup-tools.sh
+
+      - name: Fetch pinned sources
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: ./fetch-sources.sh
+
+      - name: Build dependencies
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          source .github/ci/ci-env.sh
+          ./configure-deps.sh $ABI
+          ./run-deps.sh arm64 > build/deps-arm64.log 2>&1 || {
+            grep -E "FAILED|error:|Error " build/deps-arm64.log | head -50; exit 1; }
+          tail -3 build/deps-arm64.log
+          du -sh deps-android/$ABI/usr/local
+
+      - name: Upload the dependency log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: deps-log
+          path: build/deps-arm64.log
+          if-no-files-found: ignore
+
+      - name: Save dependencies
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: deps-android/arm64-v8a/usr/local
+          key: ${{ env.DEPS_KEY }}
+
+  apk:
+    needs: deps
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space, build trees on /mnt
+        run: .github/ci/prepare-runner.sh
+
+      - name: Restore dependencies
+        uses: actions/cache/restore@v4
+        with:
+          path: deps-android/arm64-v8a/usr/local
+          key: ${{ env.DEPS_KEY }}
+          fail-on-cache-miss: true
+
+      - name: Android SDK, JDK, host tools
+        run: .github/ci/setup-tools.sh
+
+      - name: Fetch pinned sources
+        run: ./fetch-sources.sh
+
+      - name: CPython 3.14 for Android
+        run: |
+          curl -fsSL -o /tmp/py.tgz https://www.python.org/ftp/python/3.14.9/python-3.14.9-aarch64-linux-android.tar.gz
+          mkdir -p /tmp/py deps-android/$ABI/usr/local/libpython
+          tar xzf /tmp/py.tgz -C /tmp/py
+          cp -a /tmp/py/prefix/. deps-android/$ABI/usr/local/libpython/
+          # build-mobile.sh takes the (pure Python) stdlib from the x86_64 prefix
+          mkdir -p deps-android/x86_64/usr/local
+          ln -sfn "$PWD/deps-android/$ABI/usr/local/libpython" deps-android/x86_64/usr/local/libpython
+
+      - name: Signing key
+        run: |
+          keytool -genkeypair -noprompt -keystore hosttools/debug.keystore -alias orcadebug -storepass android \
+            -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=OrcaSlicer Android CI"
+
+      - name: Build the APK
+        run: |
+          source .github/ci/ci-env.sh
+          mobile/build-mobile.sh $ABI > build/mobile.log 2>&1 || {
+            grep -E "error:|FAILED|FAILURE" build/mobile.log | head -60; tail -80 build/mobile.log; exit 1; }
+          tail -5 build/mobile.log
+
+      - name: Upload the APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: OrcaSlicer-android-arm64-dev
+          path: mobile/app/app/build/outputs/apk/**/*.apk
+          if-no-files-found: error
+
+      - name: Upload the build log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-log
+          path: build/mobile.log
+          if-no-files-found: ignore
