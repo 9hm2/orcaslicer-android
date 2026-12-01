@@ -87,6 +87,14 @@ json import_configs(const json &a)
     Core &core = Core::get();
     std::vector<std::string> cfiles;
     for (const auto &f : a.at("paths")) cfiles.push_back(f.get<std::string>());
+    // PresetCollection::load_preset replaces the saved preset of that name, but the edited copy of the selected one
+    // (what the settings pages show and the slicer uses) keeps the old values: remember the selected presets to
+    // reload them below when the import overwrote them.
+    PresetBundle &bundle = *core.preset_bundle;
+    struct Selected { PresetCollection *presets; std::string name; DynamicPrintConfig config; };
+    std::vector<Selected> selected;
+    for (PresetCollection *pc : {&bundle.printers, &bundle.prints, &bundle.filaments})
+        selected.push_back({pc, pc->get_selected_preset_name(), pc->get_selected_preset().config});
     core.preset_bundle->import_presets(cfiles, [](std::string const &name) {
             // ConfigsOverwriteConfirmDialog: No / Yes / No to All / Yes to All
             json ans = Host::ask({{"kind", "message"},
@@ -97,7 +105,18 @@ json import_configs(const json &a)
             return ans.value("id", 0);
         },
         ForwardCompatibilitySubstitutionRule::Enable, *core.app_config);
+    // the user agreed to overwrite the selected preset: it now shows (and slices with) the imported values
+    bool printer_overwritten = false;
+    for (const Selected &s : selected) {
+        const Preset &now = s.presets->get_selected_preset();
+        if (now.name != s.name || now.config == s.config) continue;
+        s.presets->discard_current_changes();
+        if (s.presets == &bundle.printers) printer_overwritten = true;
+    }
     core.preset_bundle->update_compatible(PresetSelectCompatibleType::Always);
+    // Tab::select_preset for the printer: bed type, filament count and prime tower follow the new printer values
+    if (printer_overwritten)
+        core.call("presets.select", {{"type", "printer"}, {"name", bundle.printers.get_selected_preset_name()}});
     presets_changed();
     std::string msg = cfiles.size() == 1 ? GUI::format(_u8L("There is %d config imported. (Only non-system and compatible configs)"), cfiles.size())
                                          : GUI::format(_u8L("There are %d configs imported. (Only non-system and compatible configs)"), cfiles.size());
